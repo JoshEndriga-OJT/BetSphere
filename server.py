@@ -23,7 +23,7 @@ SESSIONS: dict[str, dict] = {}
 SCHEMA = """
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS users(
- id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+ id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
  password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('bettor','organizer','admin')),
  balance REAL NOT NULL DEFAULT 0, deposit_limit REAL, status TEXT NOT NULL DEFAULT 'active',
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -66,14 +66,19 @@ def db():
 def init_db():
     with db() as con:
         con.executescript(SCHEMA)
+        columns = {row[1] for row in con.execute("PRAGMA table_info(users)")}
+        if "username" not in columns:
+            con.execute("ALTER TABLE users ADD COLUMN username TEXT")
+            con.execute("UPDATE users SET username=LOWER(email) WHERE username IS NULL OR username='' ")
+        con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username)")
 
 
 def ensure_demo_accounts():
     """Create the three local test accounts without creating business data."""
     accounts = (("user", "Demo Bettor", "bettor"), ("org", "Demo Organizer", "organizer"), ("admin", "Demo Administrator", "admin"))
     with db() as con:
-        for email, name, role in accounts:
-            con.execute("INSERT OR IGNORE INTO users(email,name,password_hash,role) VALUES(?,?,?,?)", (email, name, password_hash("pass123"), role))
+        for username, name, role in accounts:
+            con.execute("INSERT OR IGNORE INTO users(email,username,name,password_hash,role) VALUES(?,?,?,?,?)", (username, username, name, password_hash("pass123"), role))
 
 
 def password_hash(password: str, salt: bytes | None = None) -> str:
@@ -92,7 +97,7 @@ def password_ok(password: str, encoded: str) -> bool:
 
 
 def public_user(row):
-    return {"id": row["id"], "email": row["email"], "name": row["name"], "role": row["role"], "balance": row["balance"], "deposit_limit": row["deposit_limit"], "status": row["status"]}
+    return {"id": row["id"], "username": row["username"], "name": row["name"], "role": row["role"], "balance": row["balance"], "deposit_limit": row["deposit_limit"], "status": row["status"]}
 
 
 def public_tournament(row):
@@ -160,7 +165,7 @@ class App(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError): return self.send_json({"error": "Invalid JSON"}, 400)
         routes = {"/api/register": self.register, "/api/login": self.login, "/api/logout": self.logout, "/api/deposit": self.deposit,
                   "/api/withdraw": self.withdraw, "/api/limits": self.limits, "/api/bets": self.place_bet,
-                  "/api/organizer/tournaments": self.create_tournament, "/api/organizer/tournaments/edit": self.edit_tournament, "/api/admin/tournaments/action": self.tournament_action,
+                  "/api/organizer/tournaments": self.create_tournament, "/api/organizer/tournaments/edit": self.edit_tournament, "/api/admin/tournaments/action": self.tournament_action, "/api/profile": self.update_profile,
                   "/api/admin/settle": self.settle, "/api/admin/users/action": self.user_action}
         if path in routes: return routes[path](body)
         self.send_json({"error": "Not found"}, 404)
@@ -172,17 +177,34 @@ class App(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "null"); self.send_header("Access-Control-Allow-Credentials", "true"); self.send_header("Set-Cookie", f"session={token}; HttpOnly; SameSite=Lax; Path=/"); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
 
     def register(self, body):
-        role = body.get("role", "bettor"); email = str(body.get("email", "")).strip().lower(); name = str(body.get("name", "")).strip(); password = str(body.get("password", ""))
-        if role not in ("bettor", "organizer") or not name or "@" not in email or len(password) < 8: return self.send_json({"error": "Choose Bettor or Organizer; provide a valid email and password of at least 8 characters"}, 400)
+        role = body.get("role", "bettor"); username = str(body.get("username", "")).strip().lower(); name = str(body.get("name", "")).strip(); password = str(body.get("password", "")); email = str(body.get("email", "")).strip().lower() or f"{username}@local.invalid"
+        if role not in ("bettor", "organizer") or not name or not username.replace("_", "").replace("-", "").isalnum() or len(username) < 3 or len(password) < 8: return self.send_json({"error": "Choose Bettor or Organizer; provide a valid username and password of at least 8 characters"}, 400)
         try:
-            with db() as con: cur = con.execute("INSERT INTO users(email,name,password_hash,role) VALUES(?,?,?,?)", (email, name, password_hash(password), role)); uid = cur.lastrowid
+            with db() as con: cur = con.execute("INSERT INTO users(email,username,name,password_hash,role) VALUES(?,?,?,?,?)", (email, username, name, password_hash(password), role)); uid = cur.lastrowid
         except sqlite3.IntegrityError: return self.send_json({"error": "Email already registered"}, 409)
         return self.start_session(uid)
 
     def login(self, body):
-        with db() as con: user = con.execute("SELECT * FROM users WHERE email=?", (str(body.get("email", "")).strip().lower(),)).fetchone()
+        with db() as con: user = con.execute("SELECT * FROM users WHERE username=?", (str(body.get("username", body.get("email", ""))).strip().lower(),)).fetchone()
         if not user or not password_ok(str(body.get("password", "")), user["password_hash"]): return self.send_json({"error": "Invalid email or password"}, 401)
         return self.start_session(user["id"])
+
+    def update_profile(self, body):
+        user = self.require()
+        if not user: return
+        name = str(body.get("name", "")).strip(); username = str(body.get("username", "")).strip().lower(); new_password = str(body.get("new_password", "")); current_password = str(body.get("current_password", ""))
+        if not name or not username or not username.replace("_", "").replace("-", "").isalnum() or len(username) < 3: return self.send_json({"error": "Provide a valid name and username"}, 400)
+        if new_password and (len(new_password) < 8 or not password_ok(current_password, user["password_hash"])): return self.send_json({"error": "Current password is required to set a new password of at least 8 characters"}, 400)
+        try:
+            with db() as con:
+                if new_password:
+                    con.execute("UPDATE users SET name=?,username=?,password_hash=? WHERE id=?", (name, username, password_hash(new_password), user["id"]))
+                else:
+                    con.execute("UPDATE users SET name=?,username=? WHERE id=?", (name, username, user["id"]))
+                con.execute("INSERT INTO audit_logs(actor_id,action,detail) VALUES(?,?,?)", (user["id"], "update_profile", f"User {user['id']} updated profile"))
+        except sqlite3.IntegrityError: return self.send_json({"error": "That username is already in use"}, 409)
+        with db() as con: fresh = con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+        return self.send_json({"user": public_user(fresh)})
 
     def logout(self, _body):
         cookie = SimpleCookie(self.headers.get("Cookie", "")); token = cookie.get("session")
