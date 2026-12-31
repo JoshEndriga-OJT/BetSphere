@@ -102,8 +102,16 @@ def public_user(row):
 
 def public_tournament(row):
     data = dict(row)
-    data["markets"] = json.loads(data.pop("markets_json"))
-    data["participants"] = json.loads(data["participants"])
+    try:
+        data["markets"] = json.loads(data.pop("markets_json"))
+    except (TypeError, json.JSONDecodeError):
+        data["markets"] = []
+    raw_participants = data["participants"]
+    try:
+        data["participants"] = json.loads(raw_participants)
+    except (TypeError, json.JSONDecodeError):
+        data["participants"] = ([{"name": raw_participants, "type": "Player / Team"}]
+                                 if str(raw_participants or "").strip() else [])
     return data
 
 
