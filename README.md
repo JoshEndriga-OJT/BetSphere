@@ -54,3 +54,17 @@ These accounts are for local testing only and are not suitable for deployment.
 ```bash
 python -m unittest -v test_server.py
 ```
+
+## Vercel deployment
+
+This repository includes a Vercel Python function entrypoint in `server.py` and
+routes all public paths through it with `vercel.json`.
+
+```bash
+npx --yes vercel deploy . --prod
+```
+
+The Vercel runtime uses `/tmp/betsphere.sqlite3`. That storage is ephemeral and
+per-instance, so the deployment is suitable for a hosted demo only. A durable
+public deployment still needs a hosted PostgreSQL database and a shared session
+store.

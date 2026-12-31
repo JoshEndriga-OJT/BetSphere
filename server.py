@@ -14,7 +14,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).parent
-DB_PATH = Path(os.environ.get("BETSPHERE_DB", ROOT / "betsphere.sqlite3"))
+DEFAULT_DB = Path("/tmp/betsphere.sqlite3") if os.environ.get("VERCEL") else ROOT / "betsphere.sqlite3"
+DB_PATH = Path(os.environ.get("BETSPHERE_DB", DEFAULT_DB))
 HOST = os.environ.get("BETSPHERE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("BETSPHERE_PORT", "8080"))
 SESSIONS: dict[str, dict] = {}
@@ -328,6 +329,12 @@ class App(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args): pass
 
+
+handler = App
+
+if os.environ.get("VERCEL"):
+    init_db()
+    ensure_demo_accounts()
 
 if __name__ == "__main__":
     init_db()
